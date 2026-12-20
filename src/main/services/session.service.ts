@@ -1,4 +1,4 @@
-import { TokenStorage } from "../storage/token.storage.js";
+import type { TokenStorage } from "../storage/token.storage.js";
 
 export class SessionService {
   private accessToken: string | null = null;

@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from "electron";
 import type { AuthenticatedUser } from "../common/interface/authenticated-user.interface";
 import type {
   LoginResult,
+  RegisterResult,
   VerifyEmailResult,
 } from "../common/interface/auth-results.interface";
 
@@ -11,10 +12,12 @@ contextBridge.exposeInMainWorld("api", {
   },
 
   auth: {
-    login: (
-      email: string,
-      password: string
-    ): Promise<LoginResult> => {
+    onSessionExpired: (callback: () => void): (() => void) => {
+      const listener = () => callback();
+      ipcRenderer.on("auth:session-expired", listener);
+      return () => ipcRenderer.removeListener("auth:session-expired", listener);
+    },
+    login: (email: string, password: string): Promise<LoginResult> => {
       return ipcRenderer.invoke("auth:login", email, password);
     },
 
@@ -22,7 +25,7 @@ contextBridge.exposeInMainWorld("api", {
       name: string,
       email: string,
       password: string
-    ): Promise<number> => {
+    ): Promise<RegisterResult> => {
       return ipcRenderer.invoke("users:register", name, email, password);
     },
 

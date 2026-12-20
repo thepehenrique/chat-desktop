@@ -1,6 +1,7 @@
 import { LoginPage } from "./pages/login/login.page.js";
 import { ChatPage } from "./pages/chat/chat.page.js";
 import { AppState } from "./state/app.state.js";
+import { canAcceptOffer, isCallPeer } from "./state/call-authorization.js";
 import { RegisterPage } from "./pages/register/register.page.js";
 import { VerifyEmailPage } from "./pages/verify-email/verify-email.page.js";
 import { WebRTCService } from "./services/web-rtc.service.js";
@@ -31,6 +32,7 @@ callSound.volume = 0.5;
 callSound.loop = true;
 
 let callTimeout: ReturnType<typeof setTimeout> | null = null;
+let acceptedIncomingFrom: number | null = null;
 
 const startCallSound = (): void => {
   callSound.currentTime = 0;
@@ -114,6 +116,14 @@ const showLogin = (): void => {
   );
 };
 
+window.api.auth.onSessionExpired(() => {
+  stopCallSound();
+  webRTCService.stop();
+  acceptedIncomingFrom = null;
+  appState.clear();
+  showLogin();
+});
+
 const showChat = (): void => {
   const user = appState.getAuthenticatedUser();
 
@@ -169,6 +179,7 @@ const showChat = (): void => {
         return;
       }
 
+      acceptedIncomingFrom = null;
       appState.setCallStatus("calling");
 
       appState.setCallUser(selectedUser);
@@ -231,11 +242,11 @@ const showChat = (): void => {
       try {
         console.log("[Renderer] Aceitando chamada de:", callUser.name);
 
+        acceptedIncomingFrom = callUser.id;
+        appState.setCallStatus("connected");
         await window.api.socket.callAccepted(callUser.id);
 
         stopCallSound();
-
-        appState.setCallStatus("connected");
 
         appState.setCallStartedAt();
 
@@ -243,6 +254,7 @@ const showChat = (): void => {
       } catch (error) {
         console.error("[Renderer] Erro ao aceitar chamada:", error);
 
+        acceptedIncomingFrom = null;
         stopCallSound();
 
         appState.clearCall();
@@ -318,11 +330,14 @@ const showChat = (): void => {
     async () => {
       stopCallSound();
 
-      await window.api.auth.logout();
-
-      appState.clear();
-
-      showLogin();
+      webRTCService.stop();
+      acceptedIncomingFrom = null;
+      try {
+        await window.api.auth.logout();
+      } finally {
+        appState.clear();
+        showLogin();
+      }
     }
   );
 };
@@ -416,7 +431,14 @@ window.api.socket.onIncomingCall(({ callerId }) => {
 window.api.socket.onCallAccepted(async ({ receiverId }) => {
   console.log("[Renderer] call_accepted:", receiverId);
 
-  if (appState.getCallStatus() !== "calling") {
+  if (
+    !isCallPeer(
+      appState.getCallStatus(),
+      appState.getCallUser()?.id,
+      receiverId,
+      ["calling"]
+    )
+  ) {
     console.log(
       "[Renderer] Ignorando call_accepted. Status atual:",
       appState.getCallStatus()
@@ -459,6 +481,15 @@ window.api.socket.onCallAccepted(async ({ receiverId }) => {
 });
 
 window.api.socket.onCallRejected(({ receiverId }) => {
+  if (
+    !isCallPeer(
+      appState.getCallStatus(),
+      appState.getCallUser()?.id,
+      receiverId,
+      ["calling"]
+    )
+  )
+    return;
   console.log("[Renderer] call_rejected:", receiverId);
 
   stopCallSound();
@@ -471,6 +502,15 @@ window.api.socket.onCallRejected(({ receiverId }) => {
 });
 
 window.api.socket.onCallEnded(({ userId }) => {
+  if (
+    !isCallPeer(appState.getCallStatus(), appState.getCallUser()?.id, userId, [
+      "calling",
+      "incoming",
+      "connected",
+    ])
+  )
+    return;
+  acceptedIncomingFrom = null;
   console.log("[Renderer] call_ended recebido de:", userId);
 
   stopCallSound();
@@ -487,15 +527,9 @@ const showRegister = (): void => {
 
   registerPage.bindEvents(
     async (name, email, password) => {
-      try {
-        const userId = await window.api.auth.register(name, email, password);
-
-        console.log("[Renderer] Usuário cadastrado:", userId);
-
-        showVerifyEmail(email);
-      } catch (error) {
-        console.error("[Renderer] Erro ao realizar cadastro:", error);
-      }
+      const result = await window.api.auth.register(name, email, password);
+      if (!result.success) throw new Error(result.message);
+      showVerifyEmail(email);
     },
 
     () => {
@@ -531,6 +565,16 @@ const showVerifyEmail = (email: string): void => {
 };
 
 window.api.socket.onWebRTCOffer(async ({ callerId, offer }) => {
+  if (
+    !canAcceptOffer(
+      appState.getCallStatus(),
+      appState.getCallUser()?.id,
+      callerId,
+      acceptedIncomingFrom
+    )
+  )
+    return;
+  acceptedIncomingFrom = null;
   console.log("[Renderer] WebRTC Offer recebida de:", callerId);
 
   const caller = appState.getUsers().find((user) => user.id === callerId);
@@ -553,6 +597,15 @@ window.api.socket.onWebRTCOffer(async ({ callerId, offer }) => {
 });
 
 window.api.socket.onWebRTCAnswer(async ({ receiverId, answer }) => {
+  if (
+    !isCallPeer(
+      appState.getCallStatus(),
+      appState.getCallUser()?.id,
+      receiverId,
+      ["connected"]
+    )
+  )
+    return;
   console.log("[Renderer] WebRTC Answer recebida de:", receiverId);
 
   try {
@@ -571,6 +624,15 @@ window.api.socket.onWebRTCAnswer(async ({ receiverId, answer }) => {
 });
 
 window.api.socket.onWebRTCIceCandidate(async ({ senderId, candidate }) => {
+  if (
+    !isCallPeer(
+      appState.getCallStatus(),
+      appState.getCallUser()?.id,
+      senderId,
+      ["connected"]
+    )
+  )
+    return;
   console.log("[Renderer] ICE Candidate recebida de:", senderId);
 
   try {

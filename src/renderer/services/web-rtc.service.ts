@@ -1,6 +1,7 @@
-import { User } from "../../common/interface/user.interface.js";
+import type { User } from "../../common/interface/user.interface.js";
 
 export class WebRTCService {
+  private generation = 0;
   private peerConnection: RTCPeerConnection | null = null;
 
   private localStream: MediaStream | null = null;
@@ -186,10 +187,16 @@ export class WebRTCService {
 
     console.log("[WebRTC] Solicitando acesso ao microfone...");
 
-    this.localStream = await navigator.mediaDevices.getUserMedia({
+    const generation = this.generation;
+    const stream = await navigator.mediaDevices.getUserMedia({
       audio: true,
       video: false,
     });
+    if (generation !== this.generation) {
+      stream.getTracks().forEach((track) => track.stop());
+      throw new Error("Chamada encerrada durante solicitação do microfone.");
+    }
+    this.localStream = stream;
 
     console.log("[WebRTC] Microfone autorizado.");
   }
@@ -350,6 +357,7 @@ export class WebRTCService {
   }
 
   stop(): void {
+    this.generation++;
     console.log("[WebRTC] Encerrando conexão...");
 
     if (this.peerConnection) {

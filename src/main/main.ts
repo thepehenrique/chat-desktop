@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { app, BrowserWindow, ipcMain } from "electron";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { AuthService } from "./services/auth.service.js";
 import { SessionService } from "./services/session.service.js";
@@ -8,13 +9,30 @@ import { TokenStorage } from "./storage/token.storage.js";
 import { AppService } from "./services/app.service.js";
 import { SocketService } from "./services/socket.service.js";
 import { UserService } from "./services/user.service.js";
+import { environment } from "./config/environment.js";
+import {
+  requirePassword,
+  requireSessionDescription,
+  requireIceCandidate,
+  requireString,
+  requireUserId,
+} from "./ipc/validation.js";
 
 import type {
   LoginResult,
   VerifyEmailResult,
 } from "../common/interface/auth-results.interface.js";
 
-const isDevelopment = !app.isPackaged;
+const isDevelopment =
+  !app.isPackaged && process.env.ELECTRON_RENDERER_DEV === "true";
+if (
+  app.isPackaged &&
+  [environment.apiUrl, environment.socketUrl].some(
+    (url) => new URL(url).protocol !== "https:"
+  )
+) {
+  throw new Error("Em produção, API_URL e SOCKET_URL devem usar HTTPS.");
+}
 
 const tokenStorage = new TokenStorage();
 
@@ -27,6 +45,48 @@ const appService = new AppService(authService, sessionService);
 const socketService = new SocketService(sessionService);
 
 const userService = new UserService(sessionService);
+
+authService.onTokensChanged = () => {
+  socketService.disconnect();
+  socketService.connect();
+};
+authService.onSessionExpired = () => {
+  socketService.disconnect();
+  for (const window of BrowserWindow.getAllWindows()) {
+    window.webContents.send("auth:session-expired");
+  }
+};
+
+const rendererFile = path.join(import.meta.dirname, "../renderer/index.html");
+const trustedRenderer = (url: string): boolean => {
+  try {
+    const candidate = new URL(url);
+    if (isDevelopment && environment.webUrl) {
+      const expected = new URL(environment.webUrl);
+      if (
+        !["http:", "https:"].includes(expected.protocol) ||
+        !["localhost", "127.0.0.1", "[::1]"].includes(expected.hostname)
+      )
+        return false;
+      return candidate.origin === expected.origin;
+    }
+    return candidate.href === pathToFileURL(rendererFile).href;
+  } catch {
+    return false;
+  }
+};
+
+const secureHandle: typeof ipcMain.handle = (channel, listener) => {
+  ipcMain.handle(channel, (event, ...args: unknown[]) => {
+    if (
+      event.senderFrame !== event.sender.mainFrame ||
+      !trustedRenderer(event.senderFrame.url)
+    ) {
+      throw new Error("Origem IPC não autorizada.");
+    }
+    return listener(event, ...args);
+  });
+};
 
 const createWindow = (): void => {
   const window = new BrowserWindow({
@@ -41,8 +101,13 @@ const createWindow = (): void => {
     },
   });
 
+  window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  window.webContents.on("will-navigate", (event, url) => {
+    if (!trustedRenderer(url)) event.preventDefault();
+  });
+
   if (isDevelopment) {
-    const webUrl = process.env.WEB_URL;
+    const webUrl = environment.webUrl;
 
     if (!webUrl) {
       throw new Error("WEB_URL não definida.");
@@ -50,23 +115,24 @@ const createWindow = (): void => {
 
     void window.loadURL(webUrl);
   } else {
-    void window.loadFile(
-      path.join(import.meta.dirname, "../renderer/index.html")
-    );
+    void window.loadFile(rendererFile);
   }
 };
 
-ipcMain.handle("ping", () => {
+secureHandle("ping", () => {
   return "pong from main";
 });
 
 // auth
 
-ipcMain.handle(
+secureHandle(
   "auth:login",
-  async (_event, email: string, password: string): Promise<LoginResult> => {
+  async (_event, email: unknown, password: unknown): Promise<LoginResult> => {
     try {
-      await authService.login(email, password);
+      const validatedEmail = requireString(email, "E-mail", 320);
+      const validatedPassword = requirePassword(password);
+
+      await authService.login(validatedEmail, validatedPassword);
 
       const user = await authService.me();
 
@@ -103,28 +169,28 @@ ipcMain.handle(
   }
 );
 
-ipcMain.handle("auth:forgot-password", async (_event, email: string) => {
+secureHandle("auth:forgot-password", async (_event, email: unknown) => {
   await authService.forgotPassword({
-    email,
+    email: requireString(email, "E-mail", 320),
   });
 });
 
-ipcMain.handle(
+secureHandle(
   "auth:reset-password",
-  async (_event, email: string, code: string, password: string) => {
+  async (_event, email: unknown, code: unknown, password: unknown) => {
     await authService.resetPassword({
-      email,
-      code,
-      password,
+      email: requireString(email, "E-mail", 320),
+      code: requireString(code, "Código", 32),
+      password: requirePassword(password),
     });
   }
 );
 
-ipcMain.handle("auth:refresh", async () => {
+secureHandle("auth:refresh", async () => {
   return authService.refresh();
 });
 
-ipcMain.handle("app:initialize", async () => {
+secureHandle("app:initialize", async () => {
   const user = await appService.initialize();
 
   if (user) {
@@ -134,7 +200,7 @@ ipcMain.handle("app:initialize", async () => {
   return user;
 });
 
-ipcMain.handle("auth:logout", async () => {
+secureHandle("auth:logout", async () => {
   socketService.disconnect();
 
   await appService.logout();
@@ -142,24 +208,34 @@ ipcMain.handle("auth:logout", async () => {
   return true;
 });
 
-ipcMain.handle(
+secureHandle(
   "users:register",
-  async (_event, name: string, email: string, password: string) => {
-    return userService.create({
-      name,
-      email,
-      password,
-    });
+  async (_event, name: unknown, email: unknown, password: unknown) => {
+    try {
+      return await userService.create({
+        name: requireString(name, "Nome", 120),
+        email: requireString(email, "E-mail", 320),
+        password: requirePassword(password),
+      });
+    } catch (error) {
+      return {
+        success: false as const,
+        message:
+          error instanceof TypeError && !error.message.includes("fetch")
+            ? error.message
+            : "Não foi possível criar a conta. Tente novamente mais tarde.",
+      };
+    }
   }
 );
 
-ipcMain.handle(
+secureHandle(
   "auth:verify-email",
-  async (_event, email: string, code: string): Promise<VerifyEmailResult> => {
+  async (_event, email: unknown, code: unknown): Promise<VerifyEmailResult> => {
     try {
       await authService.verifyEmail({
-        email,
-        code,
+        email: requireString(email, "E-mail", 320),
+        code: requireString(code, "Código", 32),
       });
 
       return {
@@ -177,62 +253,74 @@ ipcMain.handle(
   }
 );
 
-ipcMain.handle("auth:resend-verification", async (_event, email: string) => {
+secureHandle("auth:resend-verification", async (_event, email: unknown) => {
   await authService.resendVerification({
-    email,
+    email: requireString(email, "E-mail", 320),
   });
 });
 
 // users
 
-ipcMain.handle("users:find-all", async () => {
+secureHandle("users:find-all", async () => {
   return userService.findAll();
 });
 
-ipcMain.handle(
+secureHandle(
   "socket:send-message",
-  async (_event, receiverId: number, content: string) => {
-    socketService.sendMessage(receiverId, content);
+  async (_event, receiverId: unknown, content: unknown) => {
+    await socketService.sendMessage(
+      requireUserId(receiverId),
+      requireString(content, "Mensagem", 4_000)
+    );
   }
 );
 
 // socket
-ipcMain.handle("socket:call-request", async (_event, receiverId: number) => {
-  socketService.requestCall(receiverId);
+secureHandle("socket:call-request", async (_event, receiverId: unknown) => {
+  socketService.requestCall(requireUserId(receiverId));
 });
 
-ipcMain.handle("socket:call-accepted", async (_event, receiverId: number) => {
-  socketService.acceptCall(receiverId);
+secureHandle("socket:call-accepted", async (_event, receiverId: unknown) => {
+  socketService.acceptCall(requireUserId(receiverId));
 });
 
-ipcMain.handle("socket:call-rejected", async (_event, receiverId: number) => {
-  socketService.rejectCall(receiverId);
+secureHandle("socket:call-rejected", async (_event, receiverId: unknown) => {
+  socketService.rejectCall(requireUserId(receiverId));
 });
 
-ipcMain.handle("socket:call-ended", async (_event, receiverId: number) => {
-  socketService.endCall(receiverId);
+secureHandle("socket:call-ended", async (_event, receiverId: unknown) => {
+  socketService.endCall(requireUserId(receiverId));
 });
 
 // web rtc
 
-ipcMain.handle(
+secureHandle(
   "socket:webrtc-offer",
-  async (_event, receiverId: number, offer: RTCSessionDescriptionInit) => {
-    socketService.sendWebRTCOffer(receiverId, offer);
+  async (_event, receiverId: unknown, offer: unknown) => {
+    socketService.sendWebRTCOffer(
+      requireUserId(receiverId),
+      requireSessionDescription(offer, "offer")
+    );
   }
 );
 
-ipcMain.handle(
+secureHandle(
   "socket:webrtc-answer",
-  async (_event, receiverId: number, answer: RTCSessionDescriptionInit) => {
-    socketService.sendWebRTCAnswer(receiverId, answer);
+  async (_event, receiverId: unknown, answer: unknown) => {
+    socketService.sendWebRTCAnswer(
+      requireUserId(receiverId),
+      requireSessionDescription(answer, "answer")
+    );
   }
 );
 
-ipcMain.handle(
+secureHandle(
   "socket:webrtc-ice-candidate",
-  async (_event, receiverId: number, candidate: RTCIceCandidateInit) => {
-    socketService.sendWebRTCIceCandidate(receiverId, candidate);
+  async (_event, receiverId: unknown, candidate: unknown) => {
+    socketService.sendWebRTCIceCandidate(
+      requireUserId(receiverId),
+      requireIceCandidate(candidate)
+    );
   }
 );
 

@@ -1,6 +1,6 @@
-import { AuthenticatedUser } from "../../common/interface/authenticated-user.interface.js";
-import { ChatMessage } from "../interface/chat-message.interface.js";
-import { User } from "../../common/interface/user.interface.js";
+import type { AuthenticatedUser } from "../../common/interface/authenticated-user.interface.js";
+import type { ChatMessage } from "../interface/chat-message.interface.js";
+import type { User } from "../../common/interface/user.interface.js";
 
 export type CallStatus = "idle" | "calling" | "incoming" | "connected";
 export class AppState {

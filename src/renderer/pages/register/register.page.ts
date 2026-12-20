@@ -36,6 +36,8 @@ export class RegisterPage {
               required
             />
 
+            <p id="register-error" class="register__error" role="alert" hidden></p>
+
             <button type="submit">
               Criar conta
             </button>
@@ -84,7 +86,29 @@ export class RegisterPage {
         return;
       }
 
-      await onSubmit(name.value.trim(), email.value.trim(), password.value);
+      const button = form.querySelector<HTMLButtonElement>(
+        'button[type="submit"]'
+      );
+      const errorElement = form.querySelector<HTMLElement>("#register-error");
+      if (button?.disabled) return;
+      if (button) button.disabled = true;
+      if (errorElement) {
+        errorElement.hidden = true;
+        errorElement.textContent = "";
+      }
+      try {
+        await onSubmit(name.value.trim(), email.value.trim(), password.value);
+      } catch (error) {
+        if (errorElement) {
+          errorElement.textContent =
+            error instanceof Error
+              ? error.message
+              : "Não foi possível criar a conta.";
+          errorElement.hidden = false;
+        }
+      } finally {
+        if (button) button.disabled = false;
+      }
     });
 
     backButton.addEventListener("click", () => {

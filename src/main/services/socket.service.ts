@@ -1,7 +1,8 @@
-import "dotenv/config";
-import { io, Socket } from "socket.io-client";
-import { SessionService } from "./session.service.js";
+import type { Socket } from "socket.io-client";
+import { io } from "socket.io-client";
+import type { SessionService } from "./session.service.js";
 import { BrowserWindow } from "electron";
+import { environment } from "../config/environment.js";
 
 export class SocketService {
   private socket: Socket | null = null;
@@ -11,7 +12,7 @@ export class SocketService {
   connect(): void {
     console.log("[SocketService] connect() chamado");
 
-    if (this.socket?.connected) {
+    if (this.socket) {
       console.log("[SocketService] Socket já conectado:", this.socket.id);
 
       return;
@@ -25,7 +26,7 @@ export class SocketService {
 
     console.log("[SocketService] Criando novo socket...");
 
-    this.socket = io(process.env.SOCKET_URL, {
+    this.socket = io(environment.socketUrl, {
       auth: {
         token: accessToken,
       },
@@ -111,8 +112,6 @@ export class SocketService {
     socket.on(
       "new_message",
       (data: { senderId: number; receiverId: number; content: string }) => {
-        console.log("[SocketService] new_message:", data);
-
         this.emitToRenderer("socket:new-message", data);
       }
     );
@@ -195,13 +194,28 @@ export class SocketService {
     });
   }
 
-  sendMessage(receiverId: number, content: string): void {
+  async sendMessage(receiverId: number, content: string): Promise<void> {
     this.validateSocket();
-
-    this.socket!.emit("send_message", {
-      receiverId,
-      content,
-    });
+    const response: unknown = await this.socket!.timeout(5000).emitWithAck(
+      "send_message",
+      {
+        receiverId,
+        content,
+      }
+    );
+    if (
+      !response ||
+      typeof response !== "object" ||
+      !("accepted" in response) ||
+      response.accepted !== true
+    ) {
+      throw new Error("Servidor não confirmou a mensagem.");
+    }
+    if (!("routed" in response) || response.routed !== true) {
+      throw new Error(
+        "Destinatário indisponível. A mensagem não foi encaminhada."
+      );
+    }
   }
 
   private validateSocket(): void {
@@ -224,8 +238,6 @@ export class SocketService {
     socket.on(
       "webrtc_offer",
       (data: { callerId: number; offer: RTCSessionDescriptionInit }) => {
-        console.log("[SocketService] webrtc_offer:", data);
-
         this.emitToRenderer("socket:webrtc-offer", data);
       }
     );
@@ -233,8 +245,6 @@ export class SocketService {
     socket.on(
       "webrtc_answer",
       (data: { receiverId: number; answer: RTCSessionDescriptionInit }) => {
-        console.log("[SocketService] webrtc_answer:", data);
-
         this.emitToRenderer("socket:webrtc-answer", data);
       }
     );
@@ -242,8 +252,6 @@ export class SocketService {
     socket.on(
       "webrtc_ice_candidate",
       (data: { senderId: number; candidate: RTCIceCandidateInit }) => {
-        console.log("[SocketService] webrtc_ice_candidate:", data);
-
         this.emitToRenderer("socket:webrtc-ice-candidate", data);
       }
     );
@@ -251,11 +259,6 @@ export class SocketService {
 
   sendWebRTCOffer(receiverId: number, offer: RTCSessionDescriptionInit): void {
     this.validateSocket();
-
-    console.log("[SocketService] Enviando webrtc_offer:", {
-      receiverId,
-      offer,
-    });
 
     this.socket!.emit("webrtc_offer", {
       receiverId,
@@ -269,11 +272,6 @@ export class SocketService {
   ): void {
     this.validateSocket();
 
-    console.log("[SocketService] Enviando webrtc_answer:", {
-      receiverId,
-      answer,
-    });
-
     this.socket!.emit("webrtc_answer", {
       receiverId,
       answer,
@@ -285,11 +283,6 @@ export class SocketService {
     candidate: RTCIceCandidateInit
   ): void {
     this.validateSocket();
-
-    console.log("[SocketService] Enviando webrtc_ice_candidate:", {
-      receiverId,
-      candidate,
-    });
 
     this.socket!.emit("webrtc_ice_candidate", {
       receiverId,

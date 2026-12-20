@@ -1,6 +1,6 @@
-import { AuthenticatedUser } from "../../common/interface/authenticated-user.interface.js";
-import { AuthService } from "./auth.service.js";
-import { SessionService } from "./session.service.js";
+import type { AuthenticatedUser } from "../../common/interface/authenticated-user.interface.js";
+import type { AuthService } from "./auth.service.js";
+import type { SessionService } from "./session.service.js";
 
 export class AppService {
   private authenticatedUser: AuthenticatedUser | null = null;
@@ -49,6 +49,6 @@ export class AppService {
   async logout(): Promise<void> {
     this.authenticatedUser = null;
 
-    await this.sessionService.clear();
+    await this.authService.logout();
   }
 }

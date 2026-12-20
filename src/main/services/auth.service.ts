@@ -1,16 +1,66 @@
-import "dotenv/config";
-
-import { AuthenticatedUser } from "../../common/interface/authenticated-user.interface.js";
-import { LoginResponse } from "../interface/login-response.interface.js";
-import { SessionService } from "./session.service.js";
-
-const API_URL = process.env.API_URL;
+import type { AuthenticatedUser } from "../../common/interface/authenticated-user.interface.js";
+import type { LoginResponse } from "../interface/login-response.interface.js";
+import { environment } from "../config/environment.js";
+import type { SessionService } from "./session.service.js";
 
 export class AuthService {
+  private refreshInFlight: Promise<boolean> | null = null;
+  private refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  private generation = 0;
+  onTokensChanged: (() => void) | null = null;
+  onSessionExpired: (() => void) | null = null;
+
+  private scheduleRefresh(accessToken: string): void {
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    try {
+      const payload: unknown = JSON.parse(
+        Buffer.from(accessToken.split(".")[1], "base64url").toString("utf8")
+      );
+      const exp = (payload as { exp?: unknown }).exp;
+      if (typeof exp !== "number" || !Number.isFinite(exp))
+        throw new Error("Missing expiry");
+      const delay = Math.max(1000, exp * 1000 - Date.now() - 60_000);
+      this.refreshTimer = setTimeout(() => {
+        void this.refresh().catch(() => this.retryRefresh());
+      }, delay);
+    } catch {
+      this.refreshTimer = setTimeout(() => {
+        void this.refresh().catch(() => this.retryRefresh());
+      }, 60_000);
+    }
+  }
+
+  private retryRefresh(): void {
+    if (!this.sessionService.getRefreshToken()) return;
+    this.refreshTimer = setTimeout(() => {
+      void this.refresh().catch(() => this.retryRefresh());
+    }, 30_000);
+  }
+
+  async logout(): Promise<void> {
+    this.generation++;
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.refreshTimer = null;
+    const refreshToken = this.sessionService.getRefreshToken();
+    try {
+      if (refreshToken) {
+        const response = await fetch(`${environment.apiUrl}/auth/logout`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ refreshToken }),
+          signal: AbortSignal.timeout(10000),
+        });
+        if (!response.ok)
+          throw new Error("Não foi possível revogar a sessão no servidor.");
+      }
+    } finally {
+      await this.sessionService.clear();
+    }
+  }
   constructor(private readonly sessionService: SessionService) {}
 
   async login(email: string, password: string): Promise<void> {
-    const response = await fetch(`${API_URL}/auth/login`, {
+    const response = await fetch(`${environment.apiUrl}/auth/login`, {
       method: "POST",
 
       headers: {
@@ -38,6 +88,7 @@ export class AuthService {
     const data = (await response.json()) as LoginResponse;
 
     await this.sessionService.setTokens(data.accessToken, data.refreshToken);
+    this.scheduleRefresh(data.accessToken);
   }
 
   async me(): Promise<AuthenticatedUser> {
@@ -47,7 +98,7 @@ export class AuthService {
       throw new Error("Usuário não autenticado.");
     }
 
-    const response = await fetch(`${API_URL}/auth/me`, {
+    const response = await fetch(`${environment.apiUrl}/auth/me`, {
       method: "GET",
 
       headers: {
@@ -63,39 +114,57 @@ export class AuthService {
   }
 
   async refresh(): Promise<boolean> {
+    if (this.refreshInFlight) return this.refreshInFlight;
+    const generation = this.generation;
+    const operation = this.performRefresh(generation);
+    this.refreshInFlight = operation;
+    try {
+      return await operation;
+    } finally {
+      if (this.refreshInFlight === operation) this.refreshInFlight = null;
+    }
+  }
+
+  private async performRefresh(generation: number): Promise<boolean> {
     const refreshToken = this.sessionService.getRefreshToken();
-
-    if (!refreshToken) {
-      return false;
-    }
-
-    const response = await fetch(`${API_URL}/auth/refresh`, {
+    if (!refreshToken) return false;
+    const response = await fetch(`${environment.apiUrl}/auth/refresh`, {
       method: "POST",
-
-      headers: {
-        "Content-Type": "application/json",
-      },
-
-      body: JSON.stringify({
-        refreshToken,
-      }),
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refreshToken }),
+      signal: AbortSignal.timeout(10000),
     });
-
     if (!response.ok) {
-      await this.sessionService.clear();
-
+      if (response.status !== 401 && response.status !== 403)
+        throw new Error("Não foi possível renovar a sessão.");
+      if (generation === this.generation) {
+        await this.sessionService.clear();
+        this.onSessionExpired?.();
+      }
       return false;
     }
-
     const data = (await response.json()) as LoginResponse;
-
+    if (generation !== this.generation) {
+      await fetch(`${environment.apiUrl}/auth/logout`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refreshToken: data.refreshToken }),
+        signal: AbortSignal.timeout(10000),
+      });
+      return false;
+    }
     await this.sessionService.setTokens(data.accessToken, data.refreshToken);
-
+    if (generation !== this.generation) {
+      await this.sessionService.clear();
+      return false;
+    }
+    this.scheduleRefresh(data.accessToken);
+    this.onTokensChanged?.();
     return true;
   }
 
   async verifyEmail(data: { email: string; code: string }): Promise<void> {
-    const response = await fetch(`${API_URL}/auth/verify-email`, {
+    const response = await fetch(`${environment.apiUrl}/auth/verify-email`, {
       method: "POST",
 
       headers: {
@@ -121,15 +190,18 @@ export class AuthService {
   }
 
   async resendVerification(data: { email: string }): Promise<void> {
-    const response = await fetch(`${API_URL}/auth/resend-verification`, {
-      method: "POST",
+    const response = await fetch(
+      `${environment.apiUrl}/auth/resend-verification`,
+      {
+        method: "POST",
 
-      headers: {
-        "Content-Type": "application/json",
-      },
+        headers: {
+          "Content-Type": "application/json",
+        },
 
-      body: JSON.stringify(data),
-    });
+        body: JSON.stringify(data),
+      }
+    );
 
     if (!response.ok) {
       throw new Error("Não foi possível reenviar o código de verificação.");
@@ -137,7 +209,7 @@ export class AuthService {
   }
 
   async forgotPassword(data: { email: string }): Promise<void> {
-    const response = await fetch(`${API_URL}/auth/forgot-password`, {
+    const response = await fetch(`${environment.apiUrl}/auth/forgot-password`, {
       method: "POST",
 
       headers: {
@@ -157,7 +229,7 @@ export class AuthService {
     code: string;
     password: string;
   }): Promise<void> {
-    const response = await fetch(`${API_URL}/auth/reset-password`, {
+    const response = await fetch(`${environment.apiUrl}/auth/reset-password`, {
       method: "POST",
 
       headers: {
