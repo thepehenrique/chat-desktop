@@ -1,6 +1,7 @@
 import type { AuthenticatedUser } from "../common/interface/authenticated-user.interface";
 import type {
   LoginResult,
+  RegisterResult,
   VerifyEmailResult,
 } from "../common/interface/auth-results.interface";
 import type { User } from "../common/interface/user.interface";
@@ -11,16 +12,14 @@ declare global {
       ping: () => Promise<string>;
 
       auth: {
-        login: (
-          email: string,
-          password: string
-        ) => Promise<LoginResult>;
+        onSessionExpired: (callback: () => void) => () => void;
+        login: (email: string, password: string) => Promise<LoginResult>;
 
         register: (
           name: string,
           email: string,
           password: string
-        ) => Promise<number>;
+        ) => Promise<RegisterResult>;
 
         verifyEmail: (
           email: string,

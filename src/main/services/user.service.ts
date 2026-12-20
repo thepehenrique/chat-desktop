@@ -1,12 +1,22 @@
-import "dotenv/config";
+import type { RegisterResult } from "../../common/interface/auth-results.interface.js";
 import type { User } from "../../common/interface/user.interface.js";
-import { SessionService } from "./session.service.js";
+import { environment } from "../config/environment.js";
+import type { SessionService } from "./session.service.js";
 
 interface CreateUserRequest {
   name: string;
   email: string;
   password: string;
 }
+
+interface PaginatedUsersResponse {
+  data: User[];
+  total: number;
+  page: number;
+  limit: number;
+}
+
+const USERS_PAGE_SIZE = 100;
 
 export class UserService {
   constructor(private readonly sessionService: SessionService) {}
@@ -18,23 +28,42 @@ export class UserService {
       throw new Error("Não autenticado.");
     }
 
-    const response = await fetch(`${process.env.API_URL}/users`, {
-      method: "GET",
+    const users: User[] = [];
+    let page = 1;
+    let total = 0;
 
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
-    });
+    do {
+      const url = new URL(`${environment.apiUrl}/users/chat`);
+      url.searchParams.set("page", String(page));
+      url.searchParams.set("limit", String(USERS_PAGE_SIZE));
 
-    if (!response.ok) {
-      throw new Error("Erro ao buscar usuários.");
-    }
+      const response = await fetch(url, {
+        method: "GET",
 
-    return response.json() as Promise<User[]>;
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+        },
+      });
+
+      if (!response.ok) {
+        throw new Error("Erro ao buscar usuários.");
+      }
+
+      const result = (await response.json()) as PaginatedUsersResponse;
+
+      if (result.data.length === 0 && users.length < result.total) {
+        throw new Error("A paginação de usuários retornou uma página vazia.");
+      }
+      users.push(...result.data);
+      total = result.total;
+      page += 1;
+    } while (users.length < total);
+
+    return users;
   }
 
-  async create(data: CreateUserRequest): Promise<number> {
-    const response = await fetch(`${process.env.API_URL}/users`, {
+  async create(data: CreateUserRequest): Promise<RegisterResult> {
+    const response = await fetch(`${environment.apiUrl}/users`, {
       method: "POST",
 
       headers: {
@@ -45,11 +74,15 @@ export class UserService {
     });
 
     if (!response.ok) {
-      const error = await response.text();
-
-      throw new Error(error || "Erro ao cadastrar usuário.");
+      return {
+        success: false,
+        message:
+          response.status === 409
+            ? "Este e-mail já está cadastrado. Entre na sua conta ou recupere sua senha."
+            : "Não foi possível criar a conta. Confira os dados e tente novamente.",
+      };
     }
 
-    return response.json();
+    return { success: true, userId: (await response.json()) as number };
   }
 }

@@ -8,8 +8,7 @@
   border: 1px solid #252a34;
   border-radius: 16px;
 
-  box-shadow:
-    0 20px 50px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
 }
 
 .verify-email h1 {
@@ -87,8 +86,7 @@
 #verification-code:focus {
   border-color: #6c7cff;
 
-  box-shadow:
-    0 0 0 3px rgba(108, 124, 255, 0.12);
+  box-shadow: 0 0 0 3px rgba(108, 124, 255, 0.12);
 }
 
 #verify-email-form button {
@@ -132,8 +130,7 @@
 
   cursor: pointer;
 
-  transition:
-    color 0.2s ease;
+  transition: color 0.2s ease;
 }
 
 .verify-email__resend:hover,

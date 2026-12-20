@@ -1,7 +1,7 @@
 import { app, safeStorage } from "electron";
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { StoredTokens } from "../interface/stored-token.interface.js";
+import type { StoredTokens } from "../interface/stored-token.interface.js";
 
 export class TokenStorage {
   private readonly filePath: string;
@@ -11,7 +11,11 @@ export class TokenStorage {
   }
 
   async save(refreshToken: string): Promise<void> {
-    if (!safeStorage.isEncryptionAvailable()) {
+    if (
+      !safeStorage.isEncryptionAvailable() ||
+      (process.platform === "linux" &&
+        safeStorage.getSelectedStorageBackend() === "basic_text")
+    ) {
       throw new Error("O armazenamento seguro do sistema não está disponível.");
     }
 
@@ -25,14 +29,24 @@ export class TokenStorage {
       recursive: true,
     });
 
-    await fs.writeFile(this.filePath, JSON.stringify(data), {
-      encoding: "utf-8",
-      mode: 0o600,
-    });
+    const tempPath = `${this.filePath}.${process.pid}.tmp`;
+    try {
+      await fs.writeFile(tempPath, JSON.stringify(data), {
+        encoding: "utf-8",
+        mode: 0o600,
+      });
+      await fs.rename(tempPath, this.filePath);
+    } finally {
+      await fs.rm(tempPath, { force: true });
+    }
   }
 
   async load(): Promise<string | null> {
-    if (!safeStorage.isEncryptionAvailable()) {
+    if (
+      !safeStorage.isEncryptionAvailable() ||
+      (process.platform === "linux" &&
+        safeStorage.getSelectedStorageBackend() === "basic_text")
+    ) {
       return null;
     }
 
@@ -52,8 +66,8 @@ export class TokenStorage {
   async clear(): Promise<void> {
     try {
       await fs.unlink(this.filePath);
-    } catch {
-      // Arquivo já não existe.
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
   }
 }

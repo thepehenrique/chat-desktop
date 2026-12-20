@@ -1,7 +1,7 @@
-import { AuthenticatedUser } from "../../../common/interface/authenticated-user.interface.js";
-import { ChatMessage } from "../../interface/chat-message.interface";
-import { User } from "../../../common/interface/user.interface.js";
-import { CallStatus } from "../../state/app.state";
+import type { AuthenticatedUser } from "../../../common/interface/authenticated-user.interface.js";
+import type { ChatMessage } from "../../interface/chat-message.interface";
+import type { User } from "../../../common/interface/user.interface.js";
+import type { CallStatus } from "../../state/app.state";
 import { escapeHtml } from "../../utils/escape-html.js";
 
 export class ChatPage {
@@ -145,6 +145,7 @@ export class ChatPage {
             <button type="submit">
               Enviar
             </button>
+            <p id="message-error" role="alert"></p>
           </form>
         `
       : `
@@ -339,6 +340,9 @@ export class ChatPage {
       }
 
       try {
+        const errorElement =
+          document.querySelector<HTMLElement>("#message-error");
+        if (errorElement) errorElement.textContent = "";
         await onSendMessage(selectedUser.id, content);
 
         messageInput.value = "";
@@ -346,6 +350,11 @@ export class ChatPage {
         messageInput.focus();
       } catch (error) {
         console.error("Erro ao enviar mensagem:", error);
+        const errorElement =
+          document.querySelector<HTMLElement>("#message-error");
+        if (errorElement)
+          errorElement.textContent =
+            "Não foi possível encaminhar a mensagem. Tente novamente.";
       }
     });
   }

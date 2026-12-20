@@ -1,4 +1,4 @@
-import { User } from "../../../common/interface/user.interface.js";
+import type { User } from "../../../common/interface/user.interface.js";
 import { escapeHtml } from "../../utils/escape-html.js";
 
 export class CallModal {
